@@ -1,4 +1,5 @@
 import datetime
+import os
 from typing import Type
 
 import numpy as np
@@ -156,8 +157,12 @@ class DataFrameChecker:
         ... except Exception as ex:
         ...     _log_failure(ex)
         """
-
-        LOG_DUMP_PATH = 'logs/failure.log'
-
-        with open(LOG_DUMP_PATH, 'a') as fLog:
-            fLog.write(f'{datetime.datetime.now()} - Failure: {str(e)}\n')
+        try:
+            LOG_DUMP_PATH = 'logs/failure.log'
+            os.makedirs(os.path.dirname(LOG_DUMP_PATH), exist_ok=True)
+            with open(LOG_DUMP_PATH, 'a') as fLog:
+                fLog.write(
+                    f'{datetime.datetime.now()} - Failure: {str(e)}\n'
+                )
+        except Exception:
+            pass
