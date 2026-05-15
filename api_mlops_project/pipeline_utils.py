@@ -37,24 +37,6 @@ class PipelineCreator:
     """
 
     @staticmethod
-    def get_pipeline_version(jsonc_file_path: str) -> str:
-        """
-        Get the version of the pipeline configuration from a JSONC file.
-
-        Args:
-            jsonc_file_path (str): Path to the JSONC file containing the pipeline configuration.
-
-        Returns:
-            str: The version string from the configuration, or "unknown" if not found.
-        """
-        try:
-            with open(jsonc_file_path, 'rb') as json_file:
-                config = json.load(json_file)
-            return config.get('version', 'unknown')
-        except Exception:
-            return 'unknown'
-
-    @staticmethod
     def create_pipeline_from_file(jsonc_file_path: str) -> Pipeline:
         """
         Create a scikit-learn pipeline from a configuration file.
