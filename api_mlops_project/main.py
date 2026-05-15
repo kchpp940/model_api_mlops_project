@@ -19,10 +19,6 @@ CONFIG_PATH = 'artifacts/pipeline.jsonc'
 DATA_PATH = 'data/dataset.parquet'
 
 
-def _log_upload_failure(error: Exception) -> None:
-    DataFrameChecker._log_failure(str(error))
-
-
 @app.get('/data')
 def get_data():
     """
@@ -72,18 +68,21 @@ async def process_data(file: UploadFile = File(...)):
     Returns:
         dict: Processed DataFrame output.
     """
-    temp_filename = None
     try:
+        # Obtendo o nome e a extensão do arquivo
         _, file_extension = os.path.splitext(file.filename)
 
+        # Criando o arquivo temporário com a extensão original
         with tempfile.NamedTemporaryFile(
             suffix=file_extension, delete=False
         ) as temp:
             temp.write(file.file.read())
             temp_filename = temp.name
 
+        # Assuming the uploaded file contains the same data as in DATA_PATH
         dataframe = DataLoader.read_data_dataframe(temp_filename)
         if dataframe is None or dataframe.empty:
+            DataFrameChecker._log_failure(e)
             raise ValueError('DataFrame is empty or None!')
 
         checker = DataFrameChecker(dataframe)
@@ -93,21 +92,21 @@ async def process_data(file: UploadFile = File(...)):
             CONFIG_PATH
         )
         if pipeline_transform is None:
+            DataFrameChecker._log_failure(e)
             raise ValueError('Pipeline creation failed!')
 
-        model_predict, _ = FeatureEngPredict.process_dataframe(
+        model_predict, dataframe_output = FeatureEngPredict.process_dataframe(
             dataframe_input, pipeline_transform
         )
 
+        os.remove(temp_filename)
+
         return {
             'predictions': model_predict.tolist(),
+            # "dataframe_output": dataframe_output.to_dict()
         }
     except Exception as e:
-        _log_upload_failure(e)
-        raise HTTPException(detail=str(e), status_code=400)
-    finally:
-        if temp_filename and os.path.exists(temp_filename):
-            os.remove(temp_filename)
+        return HTTPException(detail=str(e), status_code=400)
 
 
 @app.post('/predict')
