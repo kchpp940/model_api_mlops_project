@@ -8,15 +8,38 @@ from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse
 
 from api_mlops_project.data_loader import DataLoader
-from api_mlops_project.dataframe_checker import DataFrameChecker, preprocess_input_data
-from api_mlops_project.feature_engineering_predict import FeatureEngPredict
+from api_mlops_project.dataframe_checker import DataFrameChecker
 from api_mlops_project.pipeline_utils import PipelineCreator
 from api_mlops_project.shape import DataInput
 
+
+def _get_project_root() -> str:
+    return os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def _get_absolute_path(relative_path: str) -> str:
+    return os.path.normpath(os.path.join(_get_project_root(), relative_path))
+
+
 app = FastAPI()
 
-CONFIG_PATH = 'artifacts/pipeline.jsonc'
-DATA_PATH = 'data/dataset.parquet'
+CONFIG_PATH = _get_absolute_path('artifacts/pipeline.jsonc')
+DATA_PATH = _get_absolute_path('data/dataset.parquet')
+
+pipeline_transform = None
+pipeline_error = None
+
+
+@app.on_event('startup')
+def initialize_pipeline():
+    global pipeline_transform, pipeline_error
+    try:
+        pipeline_transform = PipelineCreator.create_pipeline_from_file(
+            CONFIG_PATH, base_dir=_get_project_root()
+        )
+    except Exception as e:
+        pipeline_transform = None
+        pipeline_error = str(e)
 
 
 @app.get('/data')
@@ -57,6 +80,28 @@ def get_data():
         return HTTPException(detail=str(e), status_code=400)
 
 
+def _check_pipeline_ready():
+    if pipeline_transform is None:
+        error_msg = (
+            "Prediction pipeline is not available. "
+            + (pipeline_error if pipeline_error else "Pipeline failed to initialize.")
+        )
+        raise HTTPException(detail=error_msg, status_code=503)
+
+
+def _predict_with_pipeline(dataframe_input):
+    _check_pipeline_ready()
+
+    feature_pipeline = PipelineCreator.create_partial_pipeline(pipeline_transform)
+    engineered_features = feature_pipeline.transform(dataframe_input)
+
+    model_step = PipelineCreator.get_model_step(pipeline_transform)
+    _, model = model_step
+    model_predict = model.predict(engineered_features)
+
+    return model_predict
+
+
 @app.post('/process_data')
 async def process_data(file: UploadFile = File(...)):
     """
@@ -69,45 +114,32 @@ async def process_data(file: UploadFile = File(...)):
         dict: Processed DataFrame output.
     """
     try:
-        # Obtendo o nome e a extensão do arquivo
         _, file_extension = os.path.splitext(file.filename)
 
-        # Criando o arquivo temporário com a extensão original
         with tempfile.NamedTemporaryFile(
             suffix=file_extension, delete=False
         ) as temp:
             temp.write(file.file.read())
             temp_filename = temp.name
 
-        # Assuming the uploaded file contains the same data as in DATA_PATH
         dataframe = DataLoader.read_data_dataframe(temp_filename)
         if dataframe is None or dataframe.empty:
-            error_msg = 'DataFrame is empty or None!'
-            DataFrameChecker._log_failure(error_msg)
-            raise ValueError(error_msg)
+            raise ValueError('DataFrame is empty or None!')
 
-        dataframe_input = preprocess_input_data(dataframe)
+        checker = DataFrameChecker(dataframe)
+        dataframe_input = checker.pipeline_checker()
 
-        pipeline_transform = PipelineCreator.create_pipeline_from_file(
-            CONFIG_PATH
-        )
-        if pipeline_transform is None:
-            error_msg = 'Pipeline creation failed!'
-            DataFrameChecker._log_failure(error_msg)
-            raise ValueError(error_msg)
-
-        model_predict, dataframe_output = FeatureEngPredict.process_dataframe(
-            dataframe_input, pipeline_transform
-        )
+        model_predict = _predict_with_pipeline(dataframe_input)
 
         os.remove(temp_filename)
 
         return {
             'predictions': model_predict.tolist(),
-            # "dataframe_output": dataframe_output.to_dict()
         }
+    except HTTPException:
+        raise
     except Exception as e:
-        return HTTPException(detail=str(e), status_code=400)
+        raise HTTPException(detail=str(e), status_code=400)
 
 
 @app.post('/predict')
@@ -132,25 +164,18 @@ async def predict(request: Request):
         json_data = await request.json()
         dataframe = pd.DataFrame(json_data, index=[0])
 
-        dataframe_input = preprocess_input_data(dataframe)
+        checker = DataFrameChecker(dataframe)
+        dataframe_input = checker.pipeline_checker()
 
-        pipeline_transform = PipelineCreator.create_pipeline_from_file(
-            CONFIG_PATH
-        )
-        if pipeline_transform is None:
-            error_msg = 'Pipeline creation failed!'
-            DataFrameChecker._log_failure(error_msg)
-            raise ValueError(error_msg)
-
-        model_predict, _ = FeatureEngPredict.process_dataframe(
-            dataframe_input, pipeline_transform
-        )
+        model_predict = _predict_with_pipeline(dataframe_input)
 
         return JSONResponse(
             {'status': 'success', 'predicted_class': f'{model_predict[0]}'}
         )
+    except HTTPException:
+        raise
     except Exception as e:
-        return HTTPException(detail=str(e), status_code=400)
+        raise HTTPException(detail=str(e), status_code=400)
 
 
 @app.post('/predict_batch')
@@ -176,19 +201,13 @@ async def predict_batch(request: Request):
         json_data = await request.json()
         dataframe = pd.DataFrame(json_data)
 
-        dataframe_input = preprocess_input_data(dataframe)
+        checker = DataFrameChecker(dataframe)
+        dataframe_input = checker.pipeline_checker()
 
-        pipeline_transform = PipelineCreator.create_pipeline_from_file(
-            CONFIG_PATH
-        )
-        if pipeline_transform is None:
-            error_msg = 'Pipeline creation failed!'
-            DataFrameChecker._log_failure(error_msg)
-            raise ValueError(error_msg)
+        model_predict = _predict_with_pipeline(dataframe_input)
 
-        _, dataframe_output = FeatureEngPredict.process_dataframe(
-            dataframe_input, pipeline_transform
-        )
+        dataframe_output = dataframe_input.copy()
+        dataframe_output['svm_predict'] = model_predict
 
         return JSONResponse(
             {
@@ -198,6 +217,8 @@ async def predict_batch(request: Request):
                 ),
             }
         )
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(detail=str(e), status_code=400)
 
@@ -210,24 +231,18 @@ async def predict_path():
     Returns:
         dict: Predicted values from the model.
     """
-    DATA_PATH = 'data/dataset.parquet'
-
     try:
         dataframe = DataLoader.read_data_dataframe(DATA_PATH)
         if dataframe is None or dataframe.empty:
             raise ValueError('DataFrame is empty or None!')
 
-        dataframe_input = preprocess_input_data(dataframe)
+        checker = DataFrameChecker(dataframe)
+        dataframe_input = checker.pipeline_checker()
 
-        pipeline_transform = PipelineCreator.create_pipeline_from_file(
-            CONFIG_PATH
-        )
-        if pipeline_transform is None:
-            raise ValueError('Pipeline creation failed!')
+        model_predict = _predict_with_pipeline(dataframe_input)
 
-        _, dataframe_output = FeatureEngPredict.process_dataframe(
-            dataframe_input, pipeline_transform
-        )
+        dataframe_output = dataframe_input.copy()
+        dataframe_output['svm_predict'] = model_predict
 
         return JSONResponse(
             {
@@ -237,10 +252,10 @@ async def predict_path():
                 ),
             }
         )
+    except HTTPException:
+        raise
     except Exception as e:
-        DataFrameChecker._log_failure(
-            e
-        )  # This assumes the _log_failure method is static or class-based.
+        DataFrameChecker._log_failure(e)
         raise HTTPException(detail=str(e), status_code=400)
 
 
