@@ -8,7 +8,7 @@ from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse
 
 from api_mlops_project.data_loader import DataLoader
-from api_mlops_project.dataframe_checker import DataFrameChecker
+from api_mlops_project.dataframe_checker import DataFrameChecker, preprocess_input_data
 from api_mlops_project.feature_engineering_predict import FeatureEngPredict
 from api_mlops_project.pipeline_utils import PipelineCreator
 from api_mlops_project.shape import DataInput
@@ -82,18 +82,19 @@ async def process_data(file: UploadFile = File(...)):
         # Assuming the uploaded file contains the same data as in DATA_PATH
         dataframe = DataLoader.read_data_dataframe(temp_filename)
         if dataframe is None or dataframe.empty:
-            DataFrameChecker._log_failure(e)
-            raise ValueError('DataFrame is empty or None!')
+            error_msg = 'DataFrame is empty or None!'
+            DataFrameChecker._log_failure(error_msg)
+            raise ValueError(error_msg)
 
-        checker = DataFrameChecker(dataframe)
-        dataframe_input = checker.pipeline_checker()
+        dataframe_input = preprocess_input_data(dataframe)
 
         pipeline_transform = PipelineCreator.create_pipeline_from_file(
             CONFIG_PATH
         )
         if pipeline_transform is None:
-            DataFrameChecker._log_failure(e)
-            raise ValueError('Pipeline creation failed!')
+            error_msg = 'Pipeline creation failed!'
+            DataFrameChecker._log_failure(error_msg)
+            raise ValueError(error_msg)
 
         model_predict, dataframe_output = FeatureEngPredict.process_dataframe(
             dataframe_input, pipeline_transform
@@ -128,20 +129,18 @@ async def predict(request: Request):
         HTTPException: If there is an issue during the prediction process or data processing.
     """
     try:
-        # Convertendo o modelo Pydantic em um DataFrame
         json_data = await request.json()
         dataframe = pd.DataFrame(json_data, index=[0])
 
-        # Processando o dataframe como antes
-        checker = DataFrameChecker(dataframe)
-        dataframe_input = checker.pipeline_checker()
+        dataframe_input = preprocess_input_data(dataframe)
 
         pipeline_transform = PipelineCreator.create_pipeline_from_file(
             CONFIG_PATH
         )
         if pipeline_transform is None:
-            DataFrameChecker._log_failure(e)
-            raise ValueError('Pipeline creation failed!')
+            error_msg = 'Pipeline creation failed!'
+            DataFrameChecker._log_failure(error_msg)
+            raise ValueError(error_msg)
 
         model_predict, _ = FeatureEngPredict.process_dataframe(
             dataframe_input, pipeline_transform
@@ -177,15 +176,15 @@ async def predict_batch(request: Request):
         json_data = await request.json()
         dataframe = pd.DataFrame(json_data)
 
-        checker = DataFrameChecker(dataframe)
-        dataframe_input = checker.pipeline_checker()
+        dataframe_input = preprocess_input_data(dataframe)
 
         pipeline_transform = PipelineCreator.create_pipeline_from_file(
             CONFIG_PATH
         )
         if pipeline_transform is None:
-            DataFrameChecker._log_failure('Pipeline creation failed!')
-            raise ValueError('Pipeline creation failed!')
+            error_msg = 'Pipeline creation failed!'
+            DataFrameChecker._log_failure(error_msg)
+            raise ValueError(error_msg)
 
         _, dataframe_output = FeatureEngPredict.process_dataframe(
             dataframe_input, pipeline_transform
@@ -218,8 +217,7 @@ async def predict_path():
         if dataframe is None or dataframe.empty:
             raise ValueError('DataFrame is empty or None!')
 
-        checker = DataFrameChecker(dataframe)
-        dataframe_input = checker.pipeline_checker()
+        dataframe_input = preprocess_input_data(dataframe)
 
         pipeline_transform = PipelineCreator.create_pipeline_from_file(
             CONFIG_PATH
