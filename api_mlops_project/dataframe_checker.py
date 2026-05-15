@@ -1,4 +1,5 @@
 import datetime
+import os
 from typing import Type
 
 import numpy as np
@@ -44,8 +45,9 @@ class DataFrameChecker:
             DataFrameChecker: Returns self to allow method chaining.
         """
         if self.dataframe.empty:
-            raise ValueError('The DataFrame is empty!')
-            _log_failure(e)
+            e = 'The DataFrame is empty!'
+            DataFrameChecker._log_failure(e)
+            raise ValueError(e)
         return self
 
     def fill_na_and_drop(self) -> 'DataFrameChecker':
@@ -89,8 +91,9 @@ class DataFrameChecker:
             DataFrameChecker: Returns self to allow method chaining.
         """
         if (self.dataframe < 0).any().any():
-            raise ValueError('The DataFrame contains negative values!')
-            _log_failure(e)
+            e = 'The DataFrame contains negative values!'
+            DataFrameChecker._log_failure(e)
+            raise ValueError(e)
         return self
 
     def check_datatype_float(self) -> 'DataFrameChecker':
@@ -105,10 +108,9 @@ class DataFrameChecker:
         """
         for column in self.dataframe.columns:
             if self.dataframe[column].dtype != np.float64:
-                raise ValueError(
-                    f'Column {column} does not have float datatype!'
-                )
-                _log_failure(e)
+                e = f'Column {column} does not have float datatype!'
+                DataFrameChecker._log_failure(e)
+                raise ValueError(e)
         return self
 
     def get_dataframe(self) -> pd.DataFrame:
@@ -136,6 +138,7 @@ class DataFrameChecker:
 
         return self.get_dataframe()
 
+    @staticmethod
     def _log_failure(e):
         """
         Log the exception to a failure log file.
@@ -158,6 +161,7 @@ class DataFrameChecker:
         """
 
         LOG_DUMP_PATH = 'logs/failure.log'
+        os.makedirs(os.path.dirname(LOG_DUMP_PATH), exist_ok=True)
 
         with open(LOG_DUMP_PATH, 'a') as fLog:
             fLog.write(f'{datetime.datetime.now()} - Failure: {str(e)}\n')
