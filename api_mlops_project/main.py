@@ -1,17 +1,19 @@
-import asyncio
 import os
 import tempfile
-from typing import List
+from typing import List, Optional
 
 import pandas as pd
 import uvicorn
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse
 
-from api_mlops_project.batch_jobs import JobStatus, job_store, process_batch_job
 from api_mlops_project.data_loader import DataLoader
 from api_mlops_project.dataframe_checker import DataFrameChecker
 from api_mlops_project.feature_engineering_predict import FeatureEngPredict
+from api_mlops_project.model_health import (
+    HealthCheckContext,
+    run_health_checks,
+)
 from api_mlops_project.pipeline_utils import PipelineCreator
 from api_mlops_project.shape import DataInput
 
@@ -159,133 +161,50 @@ async def predict(request: Request):
 @app.post('/predict_batch')
 async def predict_batch(request: Request):
     """
-    Endpoint to submit batch prediction job.
+    Endpoint to make batch predictions based on the provided data.
 
     Args:
         request (Request): FastAPI request object containing the payload.
-            Expected format: List of dictionaries with vibration_x, vibration_y, vibration_z fields.
 
     Returns:
-        dict: A dictionary containing the job_id and status.
+        dict: A dictionary containing the status of the prediction and the predicted class.
             Example:
             {
-                "job_id": "uuid",
-                "status": "pending"
+                "status": "success",
+                "predicted_class": "..."
             }
 
     Raises:
-        HTTPException: If input data is empty or invalid.
+        HTTPException: If there is an issue during the prediction process or data processing.
     """
     try:
         json_data = await request.json()
+        dataframe = pd.DataFrame(json_data)
 
-        if not json_data:
-            raise ValueError('Empty input data. Please provide a non-empty list of records.')
+        checker = DataFrameChecker(dataframe)
+        dataframe_input = checker.pipeline_checker()
 
-        if not isinstance(json_data, list):
-            raise ValueError('Input data must be a list of records.')
+        pipeline_transform = PipelineCreator.create_pipeline_from_file(
+            CONFIG_PATH
+        )
+        if pipeline_transform is None:
+            DataFrameChecker._log_failure('Pipeline creation failed!')
+            raise ValueError('Pipeline creation failed!')
 
-        total_count = len(json_data)
-        job_id = job_store.create_job(total_count)
-
-        asyncio.create_task(process_batch_job(job_id, json_data))
+        _, dataframe_output = FeatureEngPredict.process_dataframe(
+            dataframe_input, pipeline_transform
+        )
 
         return JSONResponse(
             {
-                'job_id': job_id,
-                'status': JobStatus.PENDING,
-                'message': 'Batch prediction job submitted successfully.',
+                'status': 'success',
+                'predicted_class': dataframe_output['svm_predict'].to_json(
+                    orient='records'
+                ),
             }
         )
     except Exception as e:
         raise HTTPException(detail=str(e), status_code=400)
-
-
-@app.get('/jobs/{job_id}')
-async def get_job_result(job_id: str):
-    """
-    Endpoint to query the status and result of a batch prediction job.
-
-    Args:
-        job_id (str): The job identifier returned by /predict_batch.
-
-    Returns:
-        dict: Job information including status, counts, result, and error if any.
-            Example (pending):
-            {
-                "job_id": "uuid",
-                "status": "pending",
-                "total_count": 100,
-                "success_count": 0,
-                "fail_count": 0,
-                "created_at": "...",
-                "started_at": null,
-                "completed_at": null,
-                "result": null,
-                "error": null
-            }
-
-            Example (completed):
-            {
-                "job_id": "uuid",
-                "status": "completed",
-                "total_count": 100,
-                "success_count": 98,
-                "fail_count": 2,
-                "created_at": "...",
-                "started_at": "...",
-                "completed_at": "...",
-                "result": {
-                    "status": "success",
-                    "total_count": 100,
-                    "abnormal_count": 5,
-                    "normal_count": 95,
-                    "input_summary": {
-                        "total_records": 100,
-                        "columns": ["vibration_x", "vibration_y", "vibration_z"],
-                        "vibration_x": {"min": 0.1, "max": 5.2, "mean": 2.1},
-                        "vibration_y": {"min": 0.2, "max": 4.8, "mean": 1.9},
-                        "vibration_z": {"min": 0.0, "max": 3.9, "mean": 1.5}
-                    },
-                    "pipeline_version": "1.0.0",
-                    "prediction_source": "batch",
-                    "predictions": [
-                        {
-                            "predicted_class": 1,
-                            "interpretation": "Normal. Max vibration axis value: 2.3000."
-                        },
-                        {
-                            "predicted_class": -1,
-                            "interpretation": "Anomaly detected. Max vibration axis value: 1.2000."
-                        },
-                        ...
-                    ]
-                },
-                "error": null
-            }
-
-            Example (failed):
-            {
-                "job_id": "uuid",
-                "status": "failed",
-                "total_count": 100,
-                "success_count": 0,
-                "fail_count": 0,
-                "created_at": "...",
-                "started_at": "...",
-                "completed_at": "...",
-                "result": null,
-                "error": "Error message describing the failure"
-            }
-
-    Raises:
-        HTTPException: If the job_id is not found.
-    """
-    job = job_store.get_job(job_id)
-    if job is None:
-        raise HTTPException(detail=f'Job {job_id} not found.', status_code=404)
-
-    return JSONResponse(job)
 
 
 @app.post('/predict_path')
@@ -329,6 +248,35 @@ async def predict_path():
             e
         )  # This assumes the _log_failure method is static or class-based.
         raise HTTPException(detail=str(e), status_code=400)
+
+
+@app.get('/health/model')
+def health_model(
+    config_path: Optional[str] = None,
+    data_path: Optional[str] = None,
+):
+    """
+    Comprehensive model health diagnostic endpoint.
+
+    Checks:
+    - Data file existence and readability
+    - Pipeline configuration file existence and validity
+    - Model artifact existence and loadability
+    - Feature column matching
+    - End-to-end prediction pipeline
+
+    Args:
+        config_path: Optional custom path to pipeline config file
+        data_path: Optional custom path to data file
+
+    Returns a detailed report distinguishing between "service alive" and "model ready" states.
+    """
+    ctx = HealthCheckContext()
+    if config_path is not None:
+        ctx.config_path = config_path
+    if data_path is not None:
+        ctx.data_path = data_path
+    return JSONResponse(content=run_health_checks(ctx))
 
 
 if __name__ == '__main__':
