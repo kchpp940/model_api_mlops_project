@@ -54,7 +54,7 @@ def get_data():
             raise ValueError(e)
         return JSONResponse(content=dataframe.to_dict())
     except Exception as e:
-        return HTTPException(detail=str(e), status_code=400)
+        raise HTTPException(detail=str(e), status_code=400)
 
 
 @app.post('/process_data')
@@ -106,7 +106,7 @@ async def process_data(file: UploadFile = File(...)):
             # "dataframe_output": dataframe_output.to_dict()
         }
     except Exception as e:
-        return HTTPException(detail=str(e), status_code=400)
+        raise HTTPException(detail=str(e), status_code=400)
 
 
 @app.post('/predict')
@@ -151,7 +151,7 @@ async def predict(request: Request):
             {'status': 'success', 'predicted_class': f'{model_predict[0]}'}
         )
     except Exception as e:
-        return HTTPException(detail=str(e), status_code=400)
+        raise HTTPException(detail=str(e), status_code=400)
 
 
 @app.post('/predict_batch')
