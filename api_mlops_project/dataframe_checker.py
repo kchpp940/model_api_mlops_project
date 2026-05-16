@@ -1,8 +1,12 @@
-import datetime
-from typing import Type
-
 import numpy as np
 import pandas as pd
+
+from api_mlops_project.dataframe_validators import (
+    normalize_input,
+    validate_schema,
+    validate_values,
+)
+from api_mlops_project.logging_utils import log_failure
 
 
 class DataFrameChecker:
@@ -45,7 +49,6 @@ class DataFrameChecker:
         """
         if self.dataframe.empty:
             raise ValueError('The DataFrame is empty!')
-            _log_failure(e)
         return self
 
     def fill_na_and_drop(self) -> 'DataFrameChecker':
@@ -56,7 +59,6 @@ class DataFrameChecker:
             DataFrameChecker: Returns self to allow method chaining.
         """
         self.dataframe = self.dataframe.fillna(0)
-
         if 'time' in self.dataframe.columns:
             self.dataframe.drop(columns=['time'], inplace=True)
         return self
@@ -90,7 +92,6 @@ class DataFrameChecker:
         """
         if (self.dataframe < 0).any().any():
             raise ValueError('The DataFrame contains negative values!')
-            _log_failure(e)
         return self
 
     def check_datatype_float(self) -> 'DataFrameChecker':
@@ -108,7 +109,6 @@ class DataFrameChecker:
                 raise ValueError(
                     f'Column {column} does not have float datatype!'
                 )
-                _log_failure(e)
         return self
 
     def get_dataframe(self) -> pd.DataFrame:
@@ -127,16 +127,17 @@ class DataFrameChecker:
         Returns:
             pd.DataFrame: The validated and transformed pandas DataFrame.
         """
+        try:
+            self.dataframe = validate_schema(self.dataframe)
+            self.dataframe = normalize_input(self.dataframe)
+            self.dataframe = validate_values(self.dataframe)
+            return self.dataframe
+        except Exception as e:
+            self._log_failure(e)
+            raise
 
-        self.check_empty_dataframe()
-        self.fill_na_and_drop()
-        self.check_expected_columns()
-        self.check_positive_values()
-        self.check_datatype_float()
-
-        return self.get_dataframe()
-
-    def _log_failure(e):
+    @staticmethod
+    def _log_failure(e: Exception) -> None:
         """
         Log the exception to a failure log file.
 
@@ -156,8 +157,4 @@ class DataFrameChecker:
         ... except Exception as ex:
         ...     _log_failure(ex)
         """
-
-        LOG_DUMP_PATH = 'logs/failure.log'
-
-        with open(LOG_DUMP_PATH, 'a') as fLog:
-            fLog.write(f'{datetime.datetime.now()} - Failure: {str(e)}\n')
+        log_failure(e)
