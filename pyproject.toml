@@ -63,3 +63,4 @@ post_test = "coverate html"
 
 [tool.poetry.scripts]
 run-app = "api_mlops_project.app:app"
+startup-check = "api_mlops_project.startup_checks:main"

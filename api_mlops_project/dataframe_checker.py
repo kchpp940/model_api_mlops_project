@@ -4,8 +4,6 @@ from typing import Type
 import numpy as np
 import pandas as pd
 
-from api_mlops_project.config import FAILURE_LOG_FILE
-
 
 class DataFrameChecker:
     """
@@ -159,5 +157,7 @@ class DataFrameChecker:
         ...     _log_failure(ex)
         """
 
-        with open(str(FAILURE_LOG_FILE), 'a') as fLog:
+        LOG_DUMP_PATH = 'logs/failure.log'
+
+        with open(LOG_DUMP_PATH, 'a') as fLog:
             fLog.write(f'{datetime.datetime.now()} - Failure: {str(e)}\n')

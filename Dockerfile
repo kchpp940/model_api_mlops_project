@@ -2,22 +2,26 @@ FROM python:3.8-slim-buster
 
 WORKDIR /home/project/
 
-COPY . .
+ENV DATA_PATH=data/dataset.parquet
+ENV PIPELINE_CONFIG_PATH=artifacts/pipeline.jsonc
+ENV LOG_DIR=logs
+ENV UPLOAD_DIR=uploads
+ENV HOST=0.0.0.0
+ENV PORT=8000
 
-ENV API_MLOPS_DATA_DIR=/home/project/data
-ENV API_MLOPS_ARTIFACTS_DIR=/home/project/artifacts
-ENV API_MLOPS_LOG_DIR=/home/project/logs
-ENV API_MLOPS_CONFIG_FILE=/home/project/artifacts/pipeline.jsonc
-ENV API_MLOPS_DATASET_FILE=/home/project/data/dataset.parquet
-ENV API_MLOPS_UPLOAD_TEMP_DIR=/home/project/tmp/uploads
-ENV API_MLOPS_PREDICTION_OUTPUT_DIR=/home/project/outputs/predictions
+COPY . .
 
 RUN apt-get clean && apt-get update &&  apt-get install -y curl \ 
     && pip install --no-cache-dir --upgrade pip \
     && pip install poetry \
     && poetry config virtualenvs.create false \
-    && poetry install --no-root 
+    && poetry install --no-root \
+    && mkdir -p ${LOG_DIR} ${UPLOAD_DIR} \
+    && chmod +x start.sh
 
-EXPOSE 8000
+HEALTHCHECK --interval=30s --timeout=10s --start-period=10s --retries=3 \
+    CMD curl -f http://localhost:${PORT}/health || exit 1
 
-CMD ["poetry", "run", "uvicorn", "api_mlops_project.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload"]
+EXPOSE ${PORT}
+
+CMD ["./start.sh"]

@@ -1,80 +1,85 @@
 import os
-from pathlib import Path
+from dataclasses import dataclass, field
+from typing import Dict, Optional
 
 
-class ConfigError(Exception):
-    pass
+@dataclass
+class AppConfig:
+    data_path: str = 'data/dataset.parquet'
+    config_path: str = 'artifacts/pipeline.jsonc'
+    model_path: Optional[str] = None
+    log_dir: str = 'logs'
+    upload_dir: str = 'uploads'
+    host: str = '0.0.0.0'
+    port: int = 8000
+
+    def __post_init__(self):
+        self.data_path = os.environ.get('DATA_PATH', self.data_path)
+        self.config_path = os.environ.get('PIPELINE_CONFIG_PATH', self.config_path)
+        self.log_dir = os.environ.get('LOG_DIR', self.log_dir)
+        self.upload_dir = os.environ.get('UPLOAD_DIR', self.upload_dir)
+        self.host = os.environ.get('HOST', self.host)
+        port_env = os.environ.get('PORT')
+        if port_env:
+            self.port = int(port_env)
+
+    def to_dict(self) -> Dict:
+        return {
+            'data_path': self.data_path,
+            'config_path': self.config_path,
+            'model_path': self.model_path,
+            'log_dir': self.log_dir,
+            'upload_dir': self.upload_dir,
+            'host': self.host,
+            'port': self.port,
+        }
 
 
-def _resolve_path(env_var: str, default: str) -> Path:
-    value = os.getenv(env_var, default)
-    return Path(value).resolve()
+@dataclass
+class AppState:
+    config: AppConfig = field(default_factory=AppConfig)
+    startup_checks_passed: bool = False
+    startup_errors: Dict[str, str] = field(default_factory=dict)
+    startup_check_details: list = field(default_factory=list)
+    initialized: bool = False
+
+    def set_startup_result(self, passed: bool, checks: list, errors: Dict[str, str]):
+        self.startup_checks_passed = passed
+        self.startup_check_details = checks
+        self.startup_errors = errors
+        self.initialized = True
+
+    def health_status(self) -> Dict:
+        if not self.initialized:
+            return {
+                'status': 'unhealthy',
+                'overall_passed': False,
+                'message': 'Startup checks not completed yet',
+                'checks': [],
+                'errors': {},
+            }
+
+        return {
+            'status': 'healthy' if self.startup_checks_passed else 'unhealthy',
+            'overall_passed': self.startup_checks_passed,
+            'message': 'All checks passed' if self.startup_checks_passed else self._format_errors(),
+            'checks': self.startup_check_details,
+            'errors': self.startup_errors,
+            'config': self.config.to_dict(),
+        }
+
+    def _format_errors(self) -> str:
+        if not self.startup_errors:
+            return 'Unknown startup failure'
+        return '; '.join(f'{k}: {v}' for k, v in self.startup_errors.items())
 
 
-def resolve_artifact_path(path_str: str) -> Path:
-    path = Path(path_str)
-    if not path.is_absolute():
-        path = PROJECT_ROOT / path
-    return path.resolve()
+app_state = AppState()
 
 
-PROJECT_ROOT = Path(__file__).parent.parent.resolve()
-
-DATA_DIR = _resolve_path(
-    "API_MLOPS_DATA_DIR",
-    str(PROJECT_ROOT / "data"),
-)
-ARTIFACTS_DIR = _resolve_path(
-    "API_MLOPS_ARTIFACTS_DIR",
-    str(PROJECT_ROOT / "artifacts"),
-)
-LOG_DIR = _resolve_path(
-    "API_MLOPS_LOG_DIR",
-    str(PROJECT_ROOT / "logs"),
-)
-UPLOAD_TEMP_DIR = _resolve_path(
-    "API_MLOPS_UPLOAD_TEMP_DIR",
-    str(PROJECT_ROOT / "tmp" / "uploads"),
-)
-PREDICTION_OUTPUT_DIR = _resolve_path(
-    "API_MLOPS_PREDICTION_OUTPUT_DIR",
-    str(PROJECT_ROOT / "outputs" / "predictions"),
-)
-
-CONFIG_FILE = _resolve_path(
-    "API_MLOPS_CONFIG_FILE",
-    str(ARTIFACTS_DIR / "pipeline.jsonc"),
-)
-
-DATASET_FILE = _resolve_path(
-    "API_MLOPS_DATASET_FILE",
-    str(DATA_DIR / "dataset.parquet"),
-)
-
-FAILURE_LOG_FILE = LOG_DIR / "failure.log"
-
-for _dir in [LOG_DIR, UPLOAD_TEMP_DIR, PREDICTION_OUTPUT_DIR]:
-    _dir.mkdir(parents=True, exist_ok=True)
+def get_config() -> AppConfig:
+    return app_state.config
 
 
-def validate_config() -> None:
-    errors = []
-    if not CONFIG_FILE.exists():
-        errors.append(f"配置文件不存在: {CONFIG_FILE}")
-    if not DATA_DIR.exists():
-        errors.append(f"数据目录不存在: {DATA_DIR}")
-    if not ARTIFACTS_DIR.exists():
-        errors.append(f"模型目录不存在: {ARTIFACTS_DIR}")
-    if errors:
-        raise ConfigError(
-            "配置验证失败:\n"
-            + "\n".join(f"  - {e}" for e in errors)
-            + "\n\n请通过以下环境变量配置正确路径:\n"
-            + "  API_MLOPS_DATA_DIR: 数据文件目录\n"
-            + "  API_MLOPS_ARTIFACTS_DIR: 模型/artifacts 目录\n"
-            + "  API_MLOPS_LOG_DIR: 日志目录\n"
-            + "  API_MLOPS_CONFIG_FILE: pipeline 配置文件路径\n"
-            + "  API_MLOPS_DATASET_FILE: 数据集文件路径\n"
-            + "  API_MLOPS_UPLOAD_TEMP_DIR: 上传临时目录\n"
-            + "  API_MLOPS_PREDICTION_OUTPUT_DIR: 预测输出目录"
-        )
+def get_state() -> AppState:
+    return app_state

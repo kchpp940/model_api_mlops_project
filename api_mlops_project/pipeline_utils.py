@@ -1,6 +1,5 @@
 import json
 import pickle
-from pathlib import Path
 from typing import Union
 
 from sklearn.pipeline import Pipeline
@@ -9,8 +8,6 @@ from sklearn.preprocessing import (
     QuantileTransformer,
     StandardScaler,
 )
-
-from api_mlops_project.config import resolve_artifact_path
 
 
 class PipelineCreator:
@@ -96,8 +93,7 @@ class PipelineCreator:
                     ),
                 )
             elif step_name == 'model':
-                model_path = resolve_artifact_path(step_params)
-                with open(str(model_path), 'rb') as file:
+                with open(step_params, 'rb') as file:
                     model = pickle.load(file)
                 step = ('model', model)
             else:
