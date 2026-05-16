@@ -45,6 +45,7 @@ class DataFrameChecker:
         """
         if self.dataframe.empty:
             raise ValueError('The DataFrame is empty!')
+            _log_failure(e)
         return self
 
     def fill_na_and_drop(self) -> 'DataFrameChecker':
@@ -89,6 +90,7 @@ class DataFrameChecker:
         """
         if (self.dataframe < 0).any().any():
             raise ValueError('The DataFrame contains negative values!')
+            _log_failure(e)
         return self
 
     def check_datatype_float(self) -> 'DataFrameChecker':
@@ -106,6 +108,7 @@ class DataFrameChecker:
                 raise ValueError(
                     f'Column {column} does not have float datatype!'
                 )
+                _log_failure(e)
         return self
 
     def get_dataframe(self) -> pd.DataFrame:
