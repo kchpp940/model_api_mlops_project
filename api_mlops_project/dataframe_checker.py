@@ -4,6 +4,8 @@ from typing import Type
 import numpy as np
 import pandas as pd
 
+from api_mlops_project.paths import FAILURE_LOG_PATH
+
 
 class DataFrameChecker:
     """
@@ -141,7 +143,7 @@ class DataFrameChecker:
         Log the exception to a failure log file.
 
         This function writes details of the provided exception 'e' to a
-        file named 'failure.log' located in the 'logs' directory. If the file
+        file named 'failure.log' located in the runtime logs directory. If the file
         or directory does not exist, it will be created.
 
         Parameters:
@@ -156,8 +158,5 @@ class DataFrameChecker:
         ... except Exception as ex:
         ...     _log_failure(ex)
         """
-
-        LOG_DUMP_PATH = 'logs/failure.log'
-
-        with open(LOG_DUMP_PATH, 'a') as fLog:
+        with open(str(FAILURE_LOG_PATH), 'a') as fLog:
             fLog.write(f'{datetime.datetime.now()} - Failure: {str(e)}\n')

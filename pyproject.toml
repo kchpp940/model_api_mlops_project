@@ -61,4 +61,5 @@ pre_test = "task lint"
 test = "pytest -s -x --cov=api_mlops_project -vv"
 post_test = "coverate html"
 
-
+[tool.poetry.scripts]
+run-app = "api_mlops_project.app:app"

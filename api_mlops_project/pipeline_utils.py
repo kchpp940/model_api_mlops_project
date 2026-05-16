@@ -9,6 +9,8 @@ from sklearn.preprocessing import (
     StandardScaler,
 )
 
+from api_mlops_project.paths import MODEL_PATH
+
 
 class PipelineCreator:
 
@@ -17,14 +19,15 @@ class PipelineCreator:
 
     This class provides a mechanism to build scikit-learn pipelines based on
     configurations specified in a JSONC formatted file. The configuration file
-    details the sequence of preprocessing steps and model settings for the pipeline.
+    details the sequence of preprocessing steps for the pipeline. The model
+    step is automatically appended at the end using a fixed model path.
 
     Supported preprocessing steps include:
     - Polynomial feature generation
     - Quantile transformation
     - Polynomial feature generation
     - Standard scaling
-    The final model used in the pipeline is loaded from a pickle file specified in the configuration.
+    The final model is loaded from a fixed path and appended automatically.
 
     Raises:
         ValueError: If an unknown step is encountered in the configuration.
@@ -42,10 +45,10 @@ class PipelineCreator:
         Create a scikit-learn pipeline from a configuration file.
 
         This function constructs a pipeline by reading a JSONC formatted configuration file.
-        The configuration file specifies preprocessing steps and model settings in the order
-        they should appear in the pipeline. Supported steps include dimension reduction, quantile
-        transformation, polynomial feature generation, and standard scaling. The model is loaded
-        from a pickle file specified in the configuration.
+        The configuration file specifies preprocessing steps in the order they should appear
+        in the pipeline. Supported steps include dimension reduction, quantile transformation,
+        polynomial feature generation, and standard scaling. The model step is automatically
+        appended at the end using a fixed model path.
 
         Args:
             jsonc_file_path (str): Path to the JSONC file containing the pipeline configuration.
@@ -92,14 +95,14 @@ class PipelineCreator:
                         with_std=step_params['StandardScaler']['with_std'],
                     ),
                 )
-            elif step_name == 'model':
-                with open(step_params, 'rb') as file:
-                    model = pickle.load(file)
-                step = ('model', model)
             else:
                 raise ValueError(f'Unknown step: {step_name}')
 
             pipeline_steps.append(step)
+
+        with open(str(MODEL_PATH), 'rb') as file:
+            model = pickle.load(file)
+        pipeline_steps.append(('model', model))
 
         return Pipeline(pipeline_steps)
 

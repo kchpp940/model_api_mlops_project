@@ -20,7 +20,6 @@
                 "with_mean": true,
                 "with_std": true
             }
-        },
-        "model": "artifacts/model.pkl"
+        }
     }
 }
