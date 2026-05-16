@@ -1,4 +1,3 @@
-import logging
 import os
 import tempfile
 from typing import List
@@ -8,50 +7,16 @@ import uvicorn
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse
 
-from api_mlops_project.config import get_config, get_state
 from api_mlops_project.data_loader import DataLoader
 from api_mlops_project.dataframe_checker import DataFrameChecker
 from api_mlops_project.feature_engineering_predict import FeatureEngPredict
 from api_mlops_project.pipeline_utils import PipelineCreator
 from api_mlops_project.shape import DataInput
-from api_mlops_project.startup_checks import run_startup_checks
-
-logging.basicConfig(
-    level=logging.INFO,
-    format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
-)
-logger = logging.getLogger(__name__)
 
 app = FastAPI()
 
-config = get_config()
-state = get_state()
-
-
-@app.on_event('startup')
-async def startup_event():
-    logger.info('Starting application and running pre-flight checks...')
-    report = run_startup_checks(config)
-    if not report.overall_passed:
-        logger.error(
-            f'Startup checks failed: {report.get_failure_summary()}'
-        )
-        logger.error('Application may not function correctly.')
-    else:
-        logger.info('Application started successfully.')
-
-
-@app.get('/health')
-def health_check():
-    """
-    Health check endpoint that returns the status of startup pre-flight checks.
-
-    Returns:
-        dict: Health status including overall pass/fail and detailed check results.
-    """
-    health_data = state.health_status()
-    status_code = 200 if health_data['overall_passed'] else 503
-    return JSONResponse(status_code=status_code, content=health_data)
+CONFIG_PATH = 'artifacts/pipeline.jsonc'
+DATA_PATH = 'data/dataset.parquet'
 
 
 @app.get('/data')
@@ -82,7 +47,7 @@ def get_data():
         }
     """
     try:
-        dataframe = DataLoader.read_data_dataframe(config.data_path)
+        dataframe = DataLoader.read_data_dataframe(DATA_PATH)
         if dataframe is None or dataframe.empty:
             e = 'DataFrame is empty or None!'
             DataFrameChecker._log_failure(e)
@@ -104,30 +69,31 @@ async def process_data(file: UploadFile = File(...)):
         dict: Processed DataFrame output.
     """
     try:
+        # Obtendo o nome e a extensão do arquivo
         _, file_extension = os.path.splitext(file.filename)
 
+        # Criando o arquivo temporário com a extensão original
         with tempfile.NamedTemporaryFile(
             suffix=file_extension, delete=False
         ) as temp:
             temp.write(file.file.read())
             temp_filename = temp.name
 
+        # Assuming the uploaded file contains the same data as in DATA_PATH
         dataframe = DataLoader.read_data_dataframe(temp_filename)
         if dataframe is None or dataframe.empty:
-            err_msg = 'DataFrame is empty or None!'
-            DataFrameChecker._log_failure(err_msg)
-            raise ValueError(err_msg)
+            DataFrameChecker._log_failure(e)
+            raise ValueError('DataFrame is empty or None!')
 
         checker = DataFrameChecker(dataframe)
         dataframe_input = checker.pipeline_checker()
 
         pipeline_transform = PipelineCreator.create_pipeline_from_file(
-            config.config_path
+            CONFIG_PATH
         )
         if pipeline_transform is None:
-            err_msg = 'Pipeline creation failed!'
-            DataFrameChecker._log_failure(err_msg)
-            raise ValueError(err_msg)
+            DataFrameChecker._log_failure(e)
+            raise ValueError('Pipeline creation failed!')
 
         model_predict, dataframe_output = FeatureEngPredict.process_dataframe(
             dataframe_input, pipeline_transform
@@ -137,6 +103,7 @@ async def process_data(file: UploadFile = File(...)):
 
         return {
             'predictions': model_predict.tolist(),
+            # "dataframe_output": dataframe_output.to_dict()
         }
     except Exception as e:
         return HTTPException(detail=str(e), status_code=400)
@@ -161,19 +128,20 @@ async def predict(request: Request):
         HTTPException: If there is an issue during the prediction process or data processing.
     """
     try:
+        # Convertendo o modelo Pydantic em um DataFrame
         json_data = await request.json()
         dataframe = pd.DataFrame(json_data, index=[0])
 
+        # Processando o dataframe como antes
         checker = DataFrameChecker(dataframe)
         dataframe_input = checker.pipeline_checker()
 
         pipeline_transform = PipelineCreator.create_pipeline_from_file(
-            config.config_path
+            CONFIG_PATH
         )
         if pipeline_transform is None:
-            err_msg = 'Pipeline creation failed!'
-            DataFrameChecker._log_failure(err_msg)
-            raise ValueError(err_msg)
+            DataFrameChecker._log_failure(e)
+            raise ValueError('Pipeline creation failed!')
 
         model_predict, _ = FeatureEngPredict.process_dataframe(
             dataframe_input, pipeline_transform
@@ -213,12 +181,11 @@ async def predict_batch(request: Request):
         dataframe_input = checker.pipeline_checker()
 
         pipeline_transform = PipelineCreator.create_pipeline_from_file(
-            config.config_path
+            CONFIG_PATH
         )
         if pipeline_transform is None:
-            err_msg = 'Pipeline creation failed!'
-            DataFrameChecker._log_failure(err_msg)
-            raise ValueError(err_msg)
+            DataFrameChecker._log_failure('Pipeline creation failed!')
+            raise ValueError('Pipeline creation failed!')
 
         _, dataframe_output = FeatureEngPredict.process_dataframe(
             dataframe_input, pipeline_transform
@@ -244,8 +211,10 @@ async def predict_path():
     Returns:
         dict: Predicted values from the model.
     """
+    DATA_PATH = 'data/dataset.parquet'
+
     try:
-        dataframe = DataLoader.read_data_dataframe(config.data_path)
+        dataframe = DataLoader.read_data_dataframe(DATA_PATH)
         if dataframe is None or dataframe.empty:
             raise ValueError('DataFrame is empty or None!')
 
@@ -253,7 +222,7 @@ async def predict_path():
         dataframe_input = checker.pipeline_checker()
 
         pipeline_transform = PipelineCreator.create_pipeline_from_file(
-            config.config_path
+            CONFIG_PATH
         )
         if pipeline_transform is None:
             raise ValueError('Pipeline creation failed!')
@@ -273,9 +242,10 @@ async def predict_path():
     except Exception as e:
         DataFrameChecker._log_failure(
             e
-        )
+        )  # This assumes the _log_failure method is static or class-based.
         raise HTTPException(detail=str(e), status_code=400)
 
 
 if __name__ == '__main__':
-    uvicorn.run(app, host=config.host, port=config.port)
+
+    uvicorn.run(app, host='0.0.0.0', port=8000)

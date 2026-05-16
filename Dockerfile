@@ -2,26 +2,21 @@ FROM python:3.8-slim-buster
 
 WORKDIR /home/project/
 
-ENV DATA_PATH=data/dataset.parquet
-ENV PIPELINE_CONFIG_PATH=artifacts/pipeline.jsonc
-ENV LOG_DIR=logs
-ENV UPLOAD_DIR=uploads
-ENV HOST=0.0.0.0
-ENV PORT=8000
+COPY pyproject.toml poetry.lock* ./
+COPY api_mlops_project ./api_mlops_project
+COPY artifacts ./artifacts
+COPY data ./data
 
-COPY . .
-
-RUN apt-get clean && apt-get update &&  apt-get install -y curl \ 
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends curl \
+    && apt-get clean \
+    && rm -rf /var/lib/apt/lists/* \
     && pip install --no-cache-dir --upgrade pip \
     && pip install poetry \
     && poetry config virtualenvs.create false \
-    && poetry install --no-root \
-    && mkdir -p ${LOG_DIR} ${UPLOAD_DIR} \
-    && chmod +x start.sh
+    && poetry install --no-root --without dev --without doc \
+    && rm -rf /root/.cache
 
-HEALTHCHECK --interval=30s --timeout=10s --start-period=10s --retries=3 \
-    CMD curl -f http://localhost:${PORT}/health || exit 1
+EXPOSE 8000
 
-EXPOSE ${PORT}
-
-CMD ["./start.sh"]
+CMD ["uvicorn", "api_mlops_project.main:app", "--host", "0.0.0.0", "--port", "8000"]
