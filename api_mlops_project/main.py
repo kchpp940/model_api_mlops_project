@@ -7,6 +7,13 @@ import uvicorn
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import JSONResponse
 
+from api_mlops_project.config import (
+    CONFIG_FILE,
+    DATASET_FILE,
+    UPLOAD_TEMP_DIR,
+    ConfigError,
+    validate_config,
+)
 from api_mlops_project.data_loader import DataLoader
 from api_mlops_project.dataframe_checker import DataFrameChecker
 from api_mlops_project.feature_engineering_predict import FeatureEngPredict
@@ -15,8 +22,13 @@ from api_mlops_project.shape import DataInput
 
 app = FastAPI()
 
-CONFIG_PATH = 'artifacts/pipeline.jsonc'
-DATA_PATH = 'data/dataset.parquet'
+
+@app.on_event('startup')
+def startup_event():
+    try:
+        validate_config()
+    except ConfigError as e:
+        raise RuntimeError(f"服务启动失败: {e}") from e
 
 
 @app.get('/data')
@@ -47,7 +59,7 @@ def get_data():
         }
     """
     try:
-        dataframe = DataLoader.read_data_dataframe(DATA_PATH)
+        dataframe = DataLoader.read_data_dataframe(str(DATASET_FILE))
         if dataframe is None or dataframe.empty:
             e = 'DataFrame is empty or None!'
             DataFrameChecker._log_failure(e)
@@ -74,7 +86,9 @@ async def process_data(file: UploadFile = File(...)):
 
         # Criando o arquivo temporário com a extensão original
         with tempfile.NamedTemporaryFile(
-            suffix=file_extension, delete=False
+            suffix=file_extension,
+            delete=False,
+            dir=str(UPLOAD_TEMP_DIR),
         ) as temp:
             temp.write(file.file.read())
             temp_filename = temp.name
@@ -89,7 +103,7 @@ async def process_data(file: UploadFile = File(...)):
         dataframe_input = checker.pipeline_checker()
 
         pipeline_transform = PipelineCreator.create_pipeline_from_file(
-            CONFIG_PATH
+            str(CONFIG_FILE)
         )
         if pipeline_transform is None:
             DataFrameChecker._log_failure(e)
@@ -137,7 +151,7 @@ async def predict(request: Request):
         dataframe_input = checker.pipeline_checker()
 
         pipeline_transform = PipelineCreator.create_pipeline_from_file(
-            CONFIG_PATH
+            str(CONFIG_FILE)
         )
         if pipeline_transform is None:
             DataFrameChecker._log_failure(e)
@@ -181,7 +195,7 @@ async def predict_batch(request: Request):
         dataframe_input = checker.pipeline_checker()
 
         pipeline_transform = PipelineCreator.create_pipeline_from_file(
-            CONFIG_PATH
+            str(CONFIG_FILE)
         )
         if pipeline_transform is None:
             DataFrameChecker._log_failure('Pipeline creation failed!')
@@ -211,10 +225,8 @@ async def predict_path():
     Returns:
         dict: Predicted values from the model.
     """
-    DATA_PATH = 'data/dataset.parquet'
-
     try:
-        dataframe = DataLoader.read_data_dataframe(DATA_PATH)
+        dataframe = DataLoader.read_data_dataframe(str(DATASET_FILE))
         if dataframe is None or dataframe.empty:
             raise ValueError('DataFrame is empty or None!')
 
@@ -222,7 +234,7 @@ async def predict_path():
         dataframe_input = checker.pipeline_checker()
 
         pipeline_transform = PipelineCreator.create_pipeline_from_file(
-            CONFIG_PATH
+            str(CONFIG_FILE)
         )
         if pipeline_transform is None:
             raise ValueError('Pipeline creation failed!')
