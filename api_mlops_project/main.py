@@ -1,94 +1,195 @@
 import os
 import tempfile
-from enum import Enum
+from typing import List, Optional, Tuple
 
 import pandas as pd
 import uvicorn
-from fastapi import FastAPI, File, HTTPException, Request, UploadFile, Query
-from fastapi.responses import JSONResponse, FileResponse
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
+from fastapi.responses import JSONResponse
 
 from api_mlops_project.data_loader import DataLoader
 from api_mlops_project.dataframe_checker import DataFrameChecker
 from api_mlops_project.feature_engineering_predict import FeatureEngPredict
-from api_mlops_project.file_manager import FileManager, FileFormat
-from api_mlops_project.pipeline_utils import PipelineCreator
-from api_mlops_project.shape import DataInput
+from api_mlops_project.model_registry import (
+    InvalidConfigError,
+    ModelNotFoundError,
+    ModelRegistry,
+    PredictionError,
+)
+from api_mlops_project.request_parsers import (
+    parse_predict_batch_request,
+    parse_predict_path_request,
+    parse_predict_request,
+)
+from api_mlops_project.shape import ModelInfo
 
-app = FastAPI()
+app = FastAPI(
+    title="Model API MLOps Project",
+    description="API for machine learning model predictions with multi-model support",
+    version="2.0.0",
+)
 
-CONFIG_PATH = 'artifacts/pipeline.jsonc'
 DATA_PATH = 'data/dataset.parquet'
-file_manager = FileManager(output_dir='output')
+
+model_registry = ModelRegistry()
 
 
-class OutputFormat(str, Enum):
-    JSON_ONLY = 'json_only'
-    WITH_FILE = 'with_file'
+def _handle_prediction_error(e: Exception):
+    if isinstance(e, ModelNotFoundError):
+        raise HTTPException(status_code=404, detail=str(e))
+    if isinstance(e, PredictionError):
+        raise HTTPException(status_code=400, detail=str(e))
+    if isinstance(e, ValueError):
+        raise HTTPException(status_code=400, detail=str(e))
+    raise HTTPException(status_code=500, detail=str(e))
+
+
+def _predict_dataframe(
+    dataframe: pd.DataFrame,
+    model_name: Optional[str] = None,
+) -> Tuple:
+    try:
+        checker = DataFrameChecker(dataframe)
+        dataframe_input = checker.pipeline_checker()
+    except ValueError as e:
+        raise PredictionError(f"Data validation failed: {str(e)}") from e
+    except Exception as e:
+        raise PredictionError(f"Data processing failed: {str(e)}") from e
+
+    pipeline = model_registry.get_pipeline(model_name)
+
+    try:
+        model_predict, dataframe_output = FeatureEngPredict.process_dataframe(
+            dataframe_input, pipeline
+        )
+        return model_predict, dataframe_output
+    except Exception as e:
+        raise PredictionError(f"Prediction failed: {str(e)}") from e
+
+
+def _predict_single(
+    data: dict,
+    model_name: Optional[str] = None,
+) -> Tuple[int, str]:
+    dataframe = pd.DataFrame([data])
+    model_predict, _ = _predict_dataframe(dataframe, model_name)
+    return model_predict[0], model_name or model_registry.get_default_model_name()
+
+
+def _predict_batch(
+    data_list: List[dict],
+    model_name: Optional[str] = None,
+) -> Tuple[pd.DataFrame, str]:
+    dataframe = pd.DataFrame(data_list)
+    _, dataframe_output = _predict_dataframe(dataframe, model_name)
+    return dataframe_output, model_name or model_registry.get_default_model_name()
+
+
+def _predict_from_path(
+    data_path: str,
+    model_name: Optional[str] = None,
+) -> Tuple[pd.DataFrame, str]:
+    dataframe = DataLoader.read_data_dataframe(data_path)
+    if dataframe is None or dataframe.empty:
+        raise ValueError('DataFrame is empty or None!')
+    _, dataframe_output = _predict_dataframe(dataframe, model_name)
+    return dataframe_output, model_name or model_registry.get_default_model_name()
 
 
 @app.get('/data')
 def get_data():
-    """
-    Retrieve and return the original data from a predefined dataset file.
-
-    This endpoint fetches data from the specified dataset file and returns it
-    in a dictionary format. It uses the DataLoader to read the dataset and
-    checks for any potential issues, such as an empty DataFrame or loading errors.
-
-    Returns:
-        dict: A dictionary representation of the original DataFrame from the dataset.
-            The returned dictionary is structured such that column names from the DataFrame
-            are keys, and the associated data are the corresponding values.
-
-    Raises:
-        HTTPException: Raised in the following scenarios:
-            - If there's an issue loading the dataset.
-            - If the loaded DataFrame is either empty or None.
-
-    Example:
-        Response:
-        {
-            "column1": [value1, value2, ...],
-            "column2": [value1, value2, ...],
-            ...
-        }
-    """
     try:
         dataframe = DataLoader.read_data_dataframe(DATA_PATH)
         if dataframe is None or dataframe.empty:
-            e = 'DataFrame is empty or None!'
-            DataFrameChecker._log_failure(e)
-            raise ValueError(e)
+            raise ValueError('DataFrame is empty or None!')
         return JSONResponse(content=dataframe.to_dict())
-    except Exception as e:
+    except ValueError as e:
         raise HTTPException(detail=str(e), status_code=400)
+    except Exception as e:
+        raise HTTPException(detail=str(e), status_code=500)
+
+
+@app.get('/models')
+def list_models():
+    try:
+        models = model_registry.list_models()
+        return JSONResponse(
+            content={
+                'status': 'success',
+                'default_model': model_registry.get_default_model_name(),
+                'models': models,
+            }
+        )
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post('/models/register')
+def register_model(model_info: ModelInfo):
+    try:
+        model_registry.register_model(
+            model_name=model_info.model_name,
+            config_path=model_info.config_path,
+            description=model_info.description,
+        )
+        return JSONResponse(
+            content={
+                'status': 'success',
+                'message': f"Model '{model_info.model_name}' registered successfully",
+                'model': {
+                    'model_name': model_info.model_name,
+                    'config_path': model_info.config_path,
+                    'description': model_info.description,
+                },
+            }
+        )
+    except InvalidConfigError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.delete('/models/{model_name}')
+def unregister_model(model_name: str):
+    try:
+        model_registry.unregister_model(model_name)
+        return JSONResponse(
+            content={
+                'status': 'success',
+                'message': f"Model '{model_name}' unregistered successfully",
+            }
+        )
+    except ModelNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post('/models/{model_name}/set_default')
+def set_default_model(model_name: str):
+    try:
+        model_registry.set_default_model(model_name)
+        return JSONResponse(
+            content={
+                'status': 'success',
+                'message': f"Model '{model_name}' set as default",
+                'default_model': model_name,
+            }
+        )
+    except ModelNotFoundError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
 
 
 @app.post('/process_data')
 async def process_data(
     file: UploadFile = File(...),
-    output_format: OutputFormat = Query(
-        OutputFormat.JSON_ONLY,
-        description='Output format: json_only (default) or with_file'
-    ),
-    file_format: FileFormat = Query(
-        FileFormat.CSV,
-        description='File format when output_format is with_file: csv, json, or parquet'
-    ),
+    model_name: Optional[str] = None,
 ):
-    """
-    Endpoint to process data from an uploaded file and return predictions.
-
-    Args:
-        file (UploadFile): The uploaded file containing the data.
-        output_format (OutputFormat): Whether to return only JSON or include a download file.
-        file_format (FileFormat): Format of the output file when output_format is with_file.
-
-    Returns:
-        dict: Unified prediction result structure.
-    """
     temp_filename = None
-    output_filename = None
     try:
         _, file_extension = os.path.splitext(file.filename)
 
@@ -102,210 +203,103 @@ async def process_data(
         if dataframe is None or dataframe.empty:
             raise ValueError('DataFrame is empty or None!')
 
-        original_row_count = len(dataframe)
+        model_predict, _ = _predict_dataframe(dataframe, model_name)
 
-        checker = DataFrameChecker(dataframe)
-        dataframe_input = checker.pipeline_checker()
-
-        pipeline_transform = PipelineCreator.create_pipeline_from_file(
-            CONFIG_PATH
-        )
-        if pipeline_transform is None:
-            raise ValueError('Pipeline creation failed!')
-
-        model_predict, _ = FeatureEngPredict.process_dataframe(
-            dataframe_input, pipeline_transform
-        )
-
-        if len(model_predict) != original_row_count:
-            raise ValueError('Prediction row count mismatch with input')
-
-        result = {
+        return {
+            'status': 'success',
+            'model_name': model_name or model_registry.get_default_model_name(),
             'predictions': model_predict.tolist(),
-            'row_count': original_row_count,
-            'status': 'success'
         }
-
-        if output_format == OutputFormat.WITH_FILE:
-            output_filename = file_manager.save_predictions(
-                dataframe, model_predict, file_format
-            )
-            result['download_url'] = f'/download/{output_filename}'
-            result['file_format'] = file_format.value
-
-        os.remove(temp_filename)
-        temp_filename = None
-
-        return JSONResponse(content=result)
     except Exception as e:
+        _handle_prediction_error(e)
+    finally:
         if temp_filename and os.path.exists(temp_filename):
-            try:
-                os.remove(temp_filename)
-            except Exception:
-                pass
-        if output_filename:
-            file_manager.cleanup_file(output_filename)
-        raise HTTPException(detail=str(e), status_code=400)
+            os.remove(temp_filename)
 
 
 @app.post('/predict')
 async def predict(request: Request):
     """
-    Endpoint to make predictions based on the provided data in the request body.
+    Endpoint to make predictions with optional model selection.
 
-    The expected request body should contain a JSON representation of the input data.
-
-    Returns:
-        dict: A dictionary containing the status and the predicted class.
-            Example:
-            {
-                "status": "success",
-                "predicted_class": "..."
-            }
-
-    Raises:
-        HTTPException: If there is an issue during the prediction process or data processing.
+    Supports two request formats:
+    - Old format (flat JSON): {"vibration_x": 1.0, "vibration_y": 2.0, "vibration_z": 3.0}
+    - New format: {"data": {"vibration_x": 1.0, ...}, "model_name": "optional_model"}
     """
     try:
-        # Convertendo o modelo Pydantic em um DataFrame
         json_data = await request.json()
-        dataframe = pd.DataFrame(json_data, index=[0])
-
-        # Processando o dataframe como antes
-        checker = DataFrameChecker(dataframe)
-        dataframe_input = checker.pipeline_checker()
-
-        pipeline_transform = PipelineCreator.create_pipeline_from_file(
-            CONFIG_PATH
-        )
-        if pipeline_transform is None:
-            DataFrameChecker._log_failure(e)
-            raise ValueError('Pipeline creation failed!')
-
-        model_predict, _ = FeatureEngPredict.process_dataframe(
-            dataframe_input, pipeline_transform
-        )
+        data, model_name = parse_predict_request(json_data)
+        prediction, used_model = _predict_single(data, model_name)
 
         return JSONResponse(
-            {'status': 'success', 'predicted_class': f'{model_predict[0]}'}
+            {
+                'status': 'success',
+                'model_name': used_model,
+                'predicted_class': f'{prediction}',
+            }
         )
     except Exception as e:
-        return HTTPException(detail=str(e), status_code=400)
+        _handle_prediction_error(e)
 
 
 @app.post('/predict_batch')
 async def predict_batch(request: Request):
     """
-    Endpoint to make batch predictions based on the provided data.
+    Endpoint to make batch predictions with optional model selection.
 
-    Args:
-        request (Request): FastAPI request object containing the payload.
-
-    Returns:
-        dict: A dictionary containing the status of the prediction and the predicted class.
-            Example:
-            {
-                "status": "success",
-                "predicted_class": "..."
-            }
-
-    Raises:
-        HTTPException: If there is an issue during the prediction process or data processing.
+    Supports two request formats:
+    - Old format (list): [{"vibration_x": 1.0, ...}, {...}]
+    - New format: {"data": [{...}, {...}], "model_name": "optional_model"}
     """
     try:
         json_data = await request.json()
-        dataframe = pd.DataFrame(json_data)
-
-        checker = DataFrameChecker(dataframe)
-        dataframe_input = checker.pipeline_checker()
-
-        pipeline_transform = PipelineCreator.create_pipeline_from_file(
-            CONFIG_PATH
-        )
-        if pipeline_transform is None:
-            DataFrameChecker._log_failure('Pipeline creation failed!')
-            raise ValueError('Pipeline creation failed!')
-
-        _, dataframe_output = FeatureEngPredict.process_dataframe(
-            dataframe_input, pipeline_transform
-        )
+        data_list, model_name = parse_predict_batch_request(json_data)
+        dataframe_output, used_model = _predict_batch(data_list, model_name)
 
         return JSONResponse(
             {
                 'status': 'success',
+                'model_name': used_model,
                 'predicted_class': dataframe_output['svm_predict'].to_json(
                     orient='records'
                 ),
             }
         )
     except Exception as e:
-        raise HTTPException(detail=str(e), status_code=400)
+        _handle_prediction_error(e)
 
 
 @app.post('/predict_path')
-async def predict_path():
+async def predict_path(request: Request):
     """
-    Endpoint to make predictions using the provided data from request body.
+    Endpoint to make predictions using the default dataset with optional model selection.
 
-    Returns:
-        dict: Predicted values from the model.
+    Supports:
+    - No request body (uses default model)
+    - Request body: {"model_name": "optional_model"}
     """
-    DATA_PATH = 'data/dataset.parquet'
-
     try:
-        dataframe = DataLoader.read_data_dataframe(DATA_PATH)
-        if dataframe is None or dataframe.empty:
-            raise ValueError('DataFrame is empty or None!')
+        model_name = None
+        try:
+            json_data = await request.json()
+            model_name = parse_predict_path_request(json_data)
+        except Exception:
+            pass
 
-        checker = DataFrameChecker(dataframe)
-        dataframe_input = checker.pipeline_checker()
-
-        pipeline_transform = PipelineCreator.create_pipeline_from_file(
-            CONFIG_PATH
-        )
-        if pipeline_transform is None:
-            raise ValueError('Pipeline creation failed!')
-
-        _, dataframe_output = FeatureEngPredict.process_dataframe(
-            dataframe_input, pipeline_transform
-        )
+        dataframe_output, used_model = _predict_from_path(DATA_PATH, model_name)
 
         return JSONResponse(
             {
                 'status': 'success',
+                'model_name': used_model,
                 'predicted_class': dataframe_output['svm_predict'].to_json(
                     orient='records'
                 ),
             }
         )
     except Exception as e:
-        DataFrameChecker._log_failure(
-            e
-        )  # This assumes the _log_failure method is static or class-based.
-        raise HTTPException(detail=str(e), status_code=400)
-
-
-@app.get('/download/{filename}')
-async def download_file(filename: str):
-    """
-    Endpoint to download a generated prediction file.
-
-    Args:
-        filename (str): The name of the file to download.
-
-    Returns:
-        FileResponse: The requested file.
-    """
-    filepath = file_manager.get_filepath_for_download(filename)
-    if not filepath:
-        raise HTTPException(detail='File not found or invalid', status_code=404)
-    return FileResponse(
-        filepath,
-        media_type='application/octet-stream',
-        filename=filename
-    )
+        _handle_prediction_error(e)
 
 
 if __name__ == '__main__':
-
     uvicorn.run(app, host='0.0.0.0', port=8000)
