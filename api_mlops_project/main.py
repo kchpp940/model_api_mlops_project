@@ -1,16 +1,16 @@
 import os
-import tempfile
 from typing import List
 
 import pandas as pd
 import uvicorn
 from fastapi import FastAPI, File, HTTPException, Request, UploadFile
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 
 from api_mlops_project.data_loader import DataLoader
 from api_mlops_project.dataframe_checker import DataFrameChecker
 from api_mlops_project.feature_engineering_predict import FeatureEngPredict
 from api_mlops_project.pipeline_utils import PipelineCreator
+from api_mlops_project.prediction_service import PredictionService
 from api_mlops_project.shape import DataInput
 
 app = FastAPI()
@@ -60,53 +60,49 @@ def get_data():
 @app.post('/process_data')
 async def process_data(file: UploadFile = File(...)):
     """
-    Endpoint to process data from an uploaded file.
+    Endpoint to process data from an uploaded file and generate predictions.
 
     Args:
         file (UploadFile): The uploaded file containing the data.
 
     Returns:
-        dict: Processed DataFrame output.
+        dict: Predictions and download path for the result file.
     """
     try:
-        # Obtendo o nome e a extensão do arquivo
-        _, file_extension = os.path.splitext(file.filename)
-
-        # Criando o arquivo temporário com a extensão original
-        with tempfile.NamedTemporaryFile(
-            suffix=file_extension, delete=False
-        ) as temp:
-            temp.write(file.file.read())
-            temp_filename = temp.name
-
-        # Assuming the uploaded file contains the same data as in DATA_PATH
-        dataframe = DataLoader.read_data_dataframe(temp_filename)
-        if dataframe is None or dataframe.empty:
-            DataFrameChecker._log_failure(e)
-            raise ValueError('DataFrame is empty or None!')
-
-        checker = DataFrameChecker(dataframe)
-        dataframe_input = checker.pipeline_checker()
-
-        pipeline_transform = PipelineCreator.create_pipeline_from_file(
-            CONFIG_PATH
+        predictions, output_path = PredictionService.process_upload_and_predict(
+            file
         )
-        if pipeline_transform is None:
-            DataFrameChecker._log_failure(e)
-            raise ValueError('Pipeline creation failed!')
-
-        model_predict, dataframe_output = FeatureEngPredict.process_dataframe(
-            dataframe_input, pipeline_transform
-        )
-
-        os.remove(temp_filename)
-
+        download_url = f'/download/{os.path.basename(output_path)}'
         return {
-            'predictions': model_predict.tolist(),
-            # "dataframe_output": dataframe_output.to_dict()
+            'predictions': predictions.tolist(),
+            'download_url': download_url,
+            'output_file': output_path,
         }
     except Exception as e:
-        return HTTPException(detail=str(e), status_code=400)
+        DataFrameChecker._log_failure(e)
+        raise HTTPException(detail=str(e), status_code=400)
+
+
+@app.get('/download/{filename}')
+async def download_result(filename: str):
+    """
+    Endpoint to download a prediction result file.
+
+    Args:
+        filename (str): The name of the file to download.
+
+    Returns:
+        FileResponse: The requested file for download.
+    """
+    output_dir = os.path.abspath('outputs')
+    file_path = os.path.abspath(os.path.join(output_dir, filename))
+    if not file_path.startswith(output_dir + os.sep):
+        raise HTTPException(detail='Invalid filename', status_code=400)
+    if not os.path.exists(file_path):
+        raise HTTPException(detail='File not found', status_code=404)
+    return FileResponse(
+        path=file_path, filename=filename, media_type='application/octet-stream'
+    )
 
 
 @app.post('/predict')
