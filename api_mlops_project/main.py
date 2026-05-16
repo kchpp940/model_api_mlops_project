@@ -1,19 +1,16 @@
 import os
 import tempfile
-from typing import List, Optional
+from enum import Enum
 
 import pandas as pd
 import uvicorn
-from fastapi import FastAPI, File, HTTPException, Request, UploadFile
-from fastapi.responses import JSONResponse
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile, Query
+from fastapi.responses import JSONResponse, FileResponse
 
 from api_mlops_project.data_loader import DataLoader
 from api_mlops_project.dataframe_checker import DataFrameChecker
 from api_mlops_project.feature_engineering_predict import FeatureEngPredict
-from api_mlops_project.model_health import (
-    HealthCheckContext,
-    run_health_checks,
-)
+from api_mlops_project.file_manager import FileManager, FileFormat
 from api_mlops_project.pipeline_utils import PipelineCreator
 from api_mlops_project.shape import DataInput
 
@@ -21,6 +18,12 @@ app = FastAPI()
 
 CONFIG_PATH = 'artifacts/pipeline.jsonc'
 DATA_PATH = 'data/dataset.parquet'
+file_manager = FileManager(output_dir='output')
+
+
+class OutputFormat(str, Enum):
+    JSON_ONLY = 'json_only'
+    WITH_FILE = 'with_file'
 
 
 @app.get('/data')
@@ -58,36 +61,48 @@ def get_data():
             raise ValueError(e)
         return JSONResponse(content=dataframe.to_dict())
     except Exception as e:
-        return HTTPException(detail=str(e), status_code=400)
+        raise HTTPException(detail=str(e), status_code=400)
 
 
 @app.post('/process_data')
-async def process_data(file: UploadFile = File(...)):
+async def process_data(
+    file: UploadFile = File(...),
+    output_format: OutputFormat = Query(
+        OutputFormat.JSON_ONLY,
+        description='Output format: json_only (default) or with_file'
+    ),
+    file_format: FileFormat = Query(
+        FileFormat.CSV,
+        description='File format when output_format is with_file: csv, json, or parquet'
+    ),
+):
     """
-    Endpoint to process data from an uploaded file.
+    Endpoint to process data from an uploaded file and return predictions.
 
     Args:
         file (UploadFile): The uploaded file containing the data.
+        output_format (OutputFormat): Whether to return only JSON or include a download file.
+        file_format (FileFormat): Format of the output file when output_format is with_file.
 
     Returns:
-        dict: Processed DataFrame output.
+        dict: Unified prediction result structure.
     """
+    temp_filename = None
+    output_filename = None
     try:
-        # Obtendo o nome e a extensão do arquivo
         _, file_extension = os.path.splitext(file.filename)
 
-        # Criando o arquivo temporário com a extensão original
         with tempfile.NamedTemporaryFile(
             suffix=file_extension, delete=False
         ) as temp:
             temp.write(file.file.read())
             temp_filename = temp.name
 
-        # Assuming the uploaded file contains the same data as in DATA_PATH
         dataframe = DataLoader.read_data_dataframe(temp_filename)
         if dataframe is None or dataframe.empty:
-            DataFrameChecker._log_failure(e)
             raise ValueError('DataFrame is empty or None!')
+
+        original_row_count = len(dataframe)
 
         checker = DataFrameChecker(dataframe)
         dataframe_input = checker.pipeline_checker()
@@ -96,21 +111,41 @@ async def process_data(file: UploadFile = File(...)):
             CONFIG_PATH
         )
         if pipeline_transform is None:
-            DataFrameChecker._log_failure(e)
             raise ValueError('Pipeline creation failed!')
 
-        model_predict, dataframe_output = FeatureEngPredict.process_dataframe(
+        model_predict, _ = FeatureEngPredict.process_dataframe(
             dataframe_input, pipeline_transform
         )
 
-        os.remove(temp_filename)
+        if len(model_predict) != original_row_count:
+            raise ValueError('Prediction row count mismatch with input')
 
-        return {
+        result = {
             'predictions': model_predict.tolist(),
-            # "dataframe_output": dataframe_output.to_dict()
+            'row_count': original_row_count,
+            'status': 'success'
         }
+
+        if output_format == OutputFormat.WITH_FILE:
+            output_filename = file_manager.save_predictions(
+                dataframe, model_predict, file_format
+            )
+            result['download_url'] = f'/download/{output_filename}'
+            result['file_format'] = file_format.value
+
+        os.remove(temp_filename)
+        temp_filename = None
+
+        return JSONResponse(content=result)
     except Exception as e:
-        return HTTPException(detail=str(e), status_code=400)
+        if temp_filename and os.path.exists(temp_filename):
+            try:
+                os.remove(temp_filename)
+            except Exception:
+                pass
+        if output_filename:
+            file_manager.cleanup_file(output_filename)
+        raise HTTPException(detail=str(e), status_code=400)
 
 
 @app.post('/predict')
@@ -250,33 +285,25 @@ async def predict_path():
         raise HTTPException(detail=str(e), status_code=400)
 
 
-@app.get('/health/model')
-def health_model(
-    config_path: Optional[str] = None,
-    data_path: Optional[str] = None,
-):
+@app.get('/download/{filename}')
+async def download_file(filename: str):
     """
-    Comprehensive model health diagnostic endpoint.
-
-    Checks:
-    - Data file existence and readability
-    - Pipeline configuration file existence and validity
-    - Model artifact existence and loadability
-    - Feature column matching
-    - End-to-end prediction pipeline
+    Endpoint to download a generated prediction file.
 
     Args:
-        config_path: Optional custom path to pipeline config file
-        data_path: Optional custom path to data file
+        filename (str): The name of the file to download.
 
-    Returns a detailed report distinguishing between "service alive" and "model ready" states.
+    Returns:
+        FileResponse: The requested file.
     """
-    ctx = HealthCheckContext()
-    if config_path is not None:
-        ctx.config_path = config_path
-    if data_path is not None:
-        ctx.data_path = data_path
-    return JSONResponse(content=run_health_checks(ctx))
+    filepath = file_manager.get_filepath_for_download(filename)
+    if not filepath:
+        raise HTTPException(detail='File not found or invalid', status_code=404)
+    return FileResponse(
+        filepath,
+        media_type='application/octet-stream',
+        filename=filename
+    )
 
 
 if __name__ == '__main__':
